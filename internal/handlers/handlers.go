@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"expenses-backend/internal/db"
 	"expenses-backend/internal/middleware"
 	"expenses-backend/internal/models"
 
@@ -34,8 +35,11 @@ func Register(app *fiber.App, gdb *gorm.DB, allowedOrigins, internalSecret strin
 	app.Get("/health", h.Health)
 	api := app.Group("/api")
 	api.Use(middleware.InternalAuth(internalSecret))
-	api.Get("/categories", h.ListCategories)
-
+	api.Get("/lists/:listId/categories", h.ListListCategories)
+	api.Post("/lists/:listId/categories", h.CreateListCategory)
+	api.Patch("/lists/:listId/categories/:categoryId", h.UpdateListCategory)
+	api.Delete("/lists/:listId/categories/:categoryId", h.DeleteListCategory)
+	api.Get("/lists/:listId", h.GetExpenseList)
 	api.Get("/lists/:listId/expenses", h.ListExpensesInList)
 	api.Post("/lists/:listId/expenses", h.CreateExpenseInList)
 	api.Patch("/lists/:listId/expenses/:id", h.UpdateExpenseInList)
@@ -48,14 +52,6 @@ func Register(app *fiber.App, gdb *gorm.DB, allowedOrigins, internalSecret strin
 
 func (h *Handlers) Health(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"status": "ok"})
-}
-
-func (h *Handlers) ListCategories(c *fiber.Ctx) error {
-	var list []models.Category
-	if err := h.DB.Order("sort_order ASC, id ASC").Find(&list).Error; err != nil {
-		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
-	}
-	return c.JSON(list)
 }
 
 type expenseResponse struct {
@@ -71,26 +67,47 @@ type expenseResponse struct {
 }
 
 type categoryBrief struct {
-	ID   uint   `json:"id"`
-	Name string `json:"name"`
-	Slug string `json:"slug"`
+	ID      uint   `json:"id"`
+	Name    string `json:"name"`
+	Slug    string `json:"slug"`
+	Deleted bool   `json:"deleted,omitempty"`
 }
 
-func toExpenseResponse(e models.Expense) expenseResponse {
+func toExpenseResponse(e models.Expense, listCurrency string) expenseResponse {
+	cur := listCurrency
+	if cur == "" {
+		cur = "TRY"
+	}
 	out := expenseResponse{
 		ID:         e.ID,
 		UserID:     e.UserID,
 		CategoryID: e.CategoryID,
 		Amount:     float64(e.AmountMinor) / 100,
-		Currency:   "TRY",
+		Currency:   cur,
 		Note:       e.Note,
 		OccurredAt: e.OccurredAt,
 		CreatedAt:  e.CreatedAt,
 	}
 	if e.Category.ID != 0 {
-		out.Category = categoryBrief{ID: e.Category.ID, Name: e.Category.Name, Slug: e.Category.Slug}
+		brief := categoryBrief{ID: e.Category.ID, Name: e.Category.Name, Slug: e.Category.Slug}
+		if e.Category.DeletedAt.Valid {
+			brief.Deleted = true
+		}
+		out.Category = brief
 	}
 	return out
+}
+
+func (h *Handlers) listCurrency(listID uint) string {
+	var list models.ExpenseList
+	if err := h.DB.Select("currency").First(&list, listID).Error; err != nil {
+		return "TRY"
+	}
+	return db.NormalizeCurrency(list.Currency)
+}
+
+func preloadExpenseCategory(db *gorm.DB) *gorm.DB {
+	return db.Unscoped()
 }
 
 func clerkUserID(c *fiber.Ctx) (string, bool) {

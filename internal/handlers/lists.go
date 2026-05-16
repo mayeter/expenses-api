@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"expenses-backend/internal/db"
 	"expenses-backend/internal/models"
 
 	"github.com/gofiber/fiber/v2"
@@ -42,6 +43,9 @@ func (h *Handlers) ensureDefaultList(uid string) (*models.ExpenseList, error) {
 	if err := h.DB.Create(&row).Error; err != nil {
 		return nil, err
 	}
+	if err := db.CloneBlueprintToList(h.DB, row.ID); err != nil {
+		return nil, err
+	}
 	return &row, nil
 }
 
@@ -74,6 +78,7 @@ func (h *Handlers) ListExpenseLists(c *fiber.Ctx) error {
 
 type createExpenseListBody struct {
 	Name       string `json:"name"`
+	Currency   string `json:"currency"`
 	IsFavorite bool   `json:"isFavorite"`
 }
 
@@ -92,15 +97,32 @@ func (h *Handlers) CreateExpenseList(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "name required")
 	}
 	u := uid
-	row := models.ExpenseList{Name: name, IsFavorite: body.IsFavorite, ClerkUserID: &u}
+	row := models.ExpenseList{Name: name, Currency: db.NormalizeCurrency(body.Currency), IsFavorite: body.IsFavorite, ClerkUserID: &u}
 	if err := h.DB.Create(&row).Error; err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	if err := db.CloneBlueprintToList(h.DB, row.ID); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 	return c.Status(fiber.StatusCreated).JSON(row)
 }
 
+// GetExpenseList GET /api/lists/:listId
+func (h *Handlers) GetExpenseList(c *fiber.Ctx) error {
+	listID, err := parseListID(c)
+	if err != nil {
+		return err
+	}
+	list, err := h.ownedList(c, listID)
+	if err != nil {
+		return err
+	}
+	return c.JSON(list)
+}
+
 type patchExpenseListBody struct {
 	Name       *string `json:"name"`
+	Currency   *string `json:"currency"`
 	IsFavorite *bool   `json:"isFavorite"`
 }
 
@@ -117,7 +139,7 @@ func (h *Handlers) UpdateExpenseList(c *fiber.Ctx) error {
 	if err := c.BodyParser(&body); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid JSON")
 	}
-	if body.Name == nil && body.IsFavorite == nil {
+	if body.Name == nil && body.IsFavorite == nil && body.Currency == nil {
 		return fiber.NewError(fiber.StatusBadRequest, "no fields to update")
 	}
 	updates := map[string]interface{}{}
@@ -130,6 +152,9 @@ func (h *Handlers) UpdateExpenseList(c *fiber.Ctx) error {
 	}
 	if body.IsFavorite != nil {
 		updates["is_favorite"] = *body.IsFavorite
+	}
+	if body.Currency != nil {
+		updates["currency"] = db.NormalizeCurrency(*body.Currency)
 	}
 	if err := h.DB.Model(&models.ExpenseList{}).Where("id = ?", uint(listID)).Updates(updates).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())

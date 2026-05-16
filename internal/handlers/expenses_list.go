@@ -24,7 +24,7 @@ func (h *Handlers) ListExpensesInList(c *fiber.Ctx) error {
 	fromStr := c.Query("from")
 	toStr := c.Query("to")
 
-	q := h.expenseQueryForList(c, listID).Preload("Category").Order("occurred_at DESC, id DESC")
+	q := h.expenseQueryForList(c, listID).Preload("Category", preloadExpenseCategory).Order("occurred_at DESC, id DESC")
 
 	if fromStr != "" {
 		from, err := time.Parse("2006-01-02", fromStr)
@@ -49,7 +49,7 @@ func (h *Handlers) ListExpensesInList(c *fiber.Ctx) error {
 
 	out := make([]expenseResponse, 0, len(rows))
 	for _, e := range rows {
-		out = append(out, toExpenseResponse(e))
+		out = append(out, toExpenseResponse(e, h.listCurrency(listID)))
 	}
 	return c.JSON(out)
 }
@@ -71,7 +71,7 @@ func (h *Handlers) CreateExpenseInList(c *fiber.Ctx) error {
 	if body.CategoryID == 0 {
 		return fiber.NewError(fiber.StatusBadRequest, "categoryId required")
 	}
-	cat, err := db.GetCategoryByID(h.DB, body.CategoryID)
+	cat, err := db.GetListCategoryByID(h.DB, listID, body.CategoryID)
 	if err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
@@ -111,10 +111,10 @@ func (h *Handlers) CreateExpenseInList(c *fiber.Ctx) error {
 	if err := h.DB.Create(&exp).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	if err := h.expenseQueryForList(c, listID).Preload("Category").First(&exp, exp.ID).Error; err != nil {
+	if err := h.expenseQueryForList(c, listID).Preload("Category", preloadExpenseCategory).First(&exp, exp.ID).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.Status(fiber.StatusCreated).JSON(toExpenseResponse(exp))
+	return c.Status(fiber.StatusCreated).JSON(toExpenseResponse(exp, h.listCurrency(listID)))
 }
 
 // UpdateExpenseInList PATCH /api/lists/:listId/expenses/:id
@@ -138,7 +138,7 @@ func (h *Handlers) UpdateExpenseInList(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "no fields to update")
 	}
 
-	q := h.expenseQueryForList(c, listID).Preload("Category")
+	q := h.expenseQueryForList(c, listID).Preload("Category", preloadExpenseCategory)
 	var exp models.Expense
 	if err := q.Where("id = ?", uint(id)).First(&exp).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -159,7 +159,7 @@ func (h *Handlers) UpdateExpenseInList(c *fiber.Ctx) error {
 		if *body.CategoryID == 0 {
 			return fiber.NewError(fiber.StatusBadRequest, "categoryId invalid")
 		}
-		cat, err := db.GetCategoryByID(h.DB, *body.CategoryID)
+		cat, err := db.GetListCategoryByID(h.DB, listID, *body.CategoryID)
 		if err != nil {
 			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 		}
@@ -189,10 +189,10 @@ func (h *Handlers) UpdateExpenseInList(c *fiber.Ctx) error {
 	if err := h.DB.Model(&exp).Where("id = ?", uint(id)).Updates(updates).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	if err := h.expenseQueryForList(c, listID).Preload("Category").First(&exp, uint(id)).Error; err != nil {
+	if err := h.expenseQueryForList(c, listID).Preload("Category", preloadExpenseCategory).First(&exp, uint(id)).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.JSON(toExpenseResponse(exp))
+	return c.JSON(toExpenseResponse(exp, h.listCurrency(listID)))
 }
 
 // DeleteExpenseInList DELETE /api/lists/:listId/expenses/:id
