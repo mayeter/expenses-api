@@ -54,3 +54,20 @@ type Expense struct {
 	UpdatedAt   time.Time      `json:"updatedAt"`
 	DeletedAt   gorm.DeletedAt `gorm:"index" json:"-"`
 }
+
+// List share roles (API values).
+const (
+	ShareRoleViewer      = "viewer"
+	ShareRoleContributor = "contributor"
+)
+
+// ListShare grants another Clerk user access to an expense list.
+type ListShare struct {
+	ID                uint           `gorm:"primaryKey" json:"id"`
+	ListID            uint           `gorm:"index;not null;uniqueIndex:idx_list_share_user" json:"listId"`
+	ShareeClerkUserID string         `gorm:"size:191;not null;uniqueIndex:idx_list_share_user" json:"shareeUserId"`
+	Role              string         `gorm:"size:16;not null" json:"role"`
+	CreatedAt         time.Time      `json:"createdAt"`
+	UpdatedAt         time.Time      `json:"updatedAt"`
+	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
+}

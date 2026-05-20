@@ -17,7 +17,7 @@ func (h *Handlers) ListListCategories(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.ownedList(c, listID); err != nil {
+	if _, err := h.listAccess(c, listID); err != nil {
 		return err
 	}
 	var rows []models.ListCategory
@@ -37,7 +37,7 @@ func (h *Handlers) CreateListCategory(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.ownedList(c, listID); err != nil {
+	if _, err := h.requireOwner(c, listID); err != nil {
 		return err
 	}
 	var body createListCategoryBody
@@ -72,7 +72,7 @@ func (h *Handlers) UpdateListCategory(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.ownedList(c, listID); err != nil {
+	if _, err := h.requireOwner(c, listID); err != nil {
 		return err
 	}
 	categoryID, err := c.ParamsInt("categoryId")
@@ -112,7 +112,7 @@ func (h *Handlers) DeleteListCategory(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.ownedList(c, listID); err != nil {
+	if _, err := h.requireOwner(c, listID); err != nil {
 		return err
 	}
 	categoryID, err := c.ParamsInt("categoryId")

@@ -1,34 +1,15 @@
 package handlers
 
 import (
-	"errors"
 	"strings"
 
 	"expenses-backend/internal/db"
 	"expenses-backend/internal/models"
 
 	"github.com/gofiber/fiber/v2"
-	"gorm.io/gorm"
 )
 
 const defaultExpenseListName = "Personal"
-
-func (h *Handlers) ownedList(c *fiber.Ctx, listID uint) (*models.ExpenseList, error) {
-	var list models.ExpenseList
-	if err := h.DB.First(&list, listID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fiber.NewError(fiber.StatusNotFound, "list not found")
-		}
-		return nil, fiber.NewError(fiber.StatusInternalServerError, err.Error())
-	}
-	uid, ok := clerkUserID(c)
-	if ok {
-		if list.ClerkUserID == nil || *list.ClerkUserID != uid {
-			return nil, fiber.NewError(fiber.StatusForbidden, "forbidden")
-		}
-	}
-	return &list, nil
-}
 
 func (h *Handlers) ensureDefaultList(uid string) (*models.ExpenseList, error) {
 	var n int64
@@ -57,7 +38,12 @@ func (h *Handlers) ListExpenseLists(c *fiber.Ctx) error {
 		if err := h.DB.Order("is_favorite DESC, name ASC, id ASC").Find(&all).Error; err != nil {
 			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 		}
-		return c.JSON(all)
+		out := make([]expenseListResponse, 0, len(all))
+		for i := range all {
+			acc := &ListAccess{List: &all[i], Role: listRoleOwner}
+			out = append(out, toListResponse(acc))
+		}
+		return c.JSON(out)
 	}
 
 	if _, err := h.ensureDefaultList(uid); err != nil {
@@ -66,14 +52,47 @@ func (h *Handlers) ListExpenseLists(c *fiber.Ctx) error {
 
 	scope := strings.TrimSpace(strings.ToLower(c.Query("scope", "mine")))
 	if scope == "shared" {
-		return c.JSON([]models.ExpenseList{})
+		var shares []models.ListShare
+		if err := h.DB.Where("sharee_clerk_user_id = ?", uid).Find(&shares).Error; err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+		}
+		if len(shares) == 0 {
+			return c.JSON([]expenseListResponse{})
+		}
+		ids := make([]uint, 0, len(shares))
+		roleByList := make(map[uint]string, len(shares))
+		for _, s := range shares {
+			ids = append(ids, s.ListID)
+			roleByList[s.ListID] = s.Role
+		}
+		var lists []models.ExpenseList
+		if err := h.DB.Where("id IN ?", ids).Order("name ASC, id ASC").Find(&lists).Error; err != nil {
+			return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+		}
+		out := make([]expenseListResponse, 0, len(lists))
+		for _, l := range lists {
+			role := roleByList[l.ID]
+			acc := &ListAccess{List: &l, Role: role}
+			if role != listRoleViewer && role != listRoleContributor {
+				acc.Role = listRoleViewer
+			}
+			resp := toListResponse(acc)
+			resp.IsFavorite = false
+			out = append(out, resp)
+		}
+		return c.JSON(out)
 	}
 
 	var lists []models.ExpenseList
 	if err := h.DB.Where("clerk_user_id = ?", uid).Order("is_favorite DESC, name ASC, id ASC").Find(&lists).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.JSON(lists)
+	out := make([]expenseListResponse, 0, len(lists))
+	for i := range lists {
+		acc := &ListAccess{List: &lists[i], Role: listRoleOwner}
+		out = append(out, toListResponse(acc))
+	}
+	return c.JSON(out)
 }
 
 type createExpenseListBody struct {
@@ -104,7 +123,8 @@ func (h *Handlers) CreateExpenseList(c *fiber.Ctx) error {
 	if err := db.CloneBlueprintToList(h.DB, row.ID); err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.Status(fiber.StatusCreated).JSON(row)
+	acc := &ListAccess{List: &row, Role: listRoleOwner}
+	return c.Status(fiber.StatusCreated).JSON(toListResponse(acc))
 }
 
 // GetExpenseList GET /api/lists/:listId
@@ -113,11 +133,11 @@ func (h *Handlers) GetExpenseList(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	list, err := h.ownedList(c, listID)
+	acc, err := h.listAccess(c, listID)
 	if err != nil {
 		return err
 	}
-	return c.JSON(list)
+	return c.JSON(toListResponse(acc))
 }
 
 type patchExpenseListBody struct {
@@ -132,7 +152,7 @@ func (h *Handlers) UpdateExpenseList(c *fiber.Ctx) error {
 	if err != nil || listID <= 0 {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid listId")
 	}
-	if _, err := h.ownedList(c, uint(listID)); err != nil {
+	if _, err := h.requireOwner(c, uint(listID)); err != nil {
 		return err
 	}
 	var body patchExpenseListBody
@@ -163,7 +183,8 @@ func (h *Handlers) UpdateExpenseList(c *fiber.Ctx) error {
 	if err := h.DB.First(&out, uint(listID)).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.JSON(out)
+	acc := &ListAccess{List: &out, Role: listRoleOwner}
+	return c.JSON(toListResponse(acc))
 }
 
 // DeleteExpenseList DELETE /api/lists/:listId (owner only; soft-deletes expenses in the list).
@@ -172,7 +193,7 @@ func (h *Handlers) DeleteExpenseList(c *fiber.Ctx) error {
 	if err != nil || listID <= 0 {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid listId")
 	}
-	if _, err := h.ownedList(c, uint(listID)); err != nil {
+	if _, err := h.requireOwner(c, uint(listID)); err != nil {
 		return err
 	}
 	tx := h.DB.Begin()
@@ -198,10 +219,3 @@ func parseListID(c *fiber.Ctx) (uint, error) {
 	return uint(id), nil
 }
 
-func (h *Handlers) expenseQueryForList(c *fiber.Ctx, listID uint) *gorm.DB {
-	q := h.DB.Model(&models.Expense{}).Where("list_id = ?", listID)
-	if id, ok := clerkUserID(c); ok {
-		q = q.Where("clerk_user_id = ?", id)
-	}
-	return q
-}

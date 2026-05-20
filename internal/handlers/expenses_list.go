@@ -12,19 +12,27 @@ import (
 	"gorm.io/gorm"
 )
 
+func viewerUID(c *fiber.Ctx) string {
+	uid, ok := clerkUserID(c)
+	if !ok {
+		return ""
+	}
+	return uid
+}
+
 // ListExpensesInList GET /api/lists/:listId/expenses
 func (h *Handlers) ListExpensesInList(c *fiber.Ctx) error {
 	listID, err := parseListID(c)
 	if err != nil {
 		return err
 	}
-	if _, err := h.ownedList(c, listID); err != nil {
+	if _, err := h.listAccess(c, listID); err != nil {
 		return err
 	}
 	fromStr := c.Query("from")
 	toStr := c.Query("to")
 
-	q := h.expenseQueryForList(c, listID).Preload("Category", preloadExpenseCategory).Order("occurred_at DESC, id DESC")
+	q := h.expenseQueryForList(listID).Preload("Category", preloadExpenseCategory).Order("occurred_at DESC, id DESC")
 
 	if fromStr != "" {
 		from, err := time.Parse("2006-01-02", fromStr)
@@ -47,9 +55,11 @@ func (h *Handlers) ListExpensesInList(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
 
+	cur := h.listCurrency(listID)
+	uid := viewerUID(c)
 	out := make([]expenseResponse, 0, len(rows))
 	for _, e := range rows {
-		out = append(out, toExpenseResponse(e, h.listCurrency(listID)))
+		out = append(out, toExpenseResponse(e, cur, uid))
 	}
 	return c.JSON(out)
 }
@@ -60,8 +70,12 @@ func (h *Handlers) CreateExpenseInList(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.ownedList(c, listID); err != nil {
+	acc, err := h.listAccess(c, listID)
+	if err != nil {
 		return err
+	}
+	if !acc.CanAddExpenses() {
+		return fiber.NewError(fiber.StatusForbidden, "read-only access")
 	}
 
 	var body createExpenseBody
@@ -111,10 +125,10 @@ func (h *Handlers) CreateExpenseInList(c *fiber.Ctx) error {
 	if err := h.DB.Create(&exp).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	if err := h.expenseQueryForList(c, listID).Preload("Category", preloadExpenseCategory).First(&exp, exp.ID).Error; err != nil {
+	if err := h.expenseQueryForList(listID).Preload("Category", preloadExpenseCategory).First(&exp, exp.ID).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.Status(fiber.StatusCreated).JSON(toExpenseResponse(exp, h.listCurrency(listID)))
+	return c.Status(fiber.StatusCreated).JSON(toExpenseResponse(exp, h.listCurrency(listID), viewerUID(c)))
 }
 
 // UpdateExpenseInList PATCH /api/lists/:listId/expenses/:id
@@ -123,7 +137,8 @@ func (h *Handlers) UpdateExpenseInList(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.ownedList(c, listID); err != nil {
+	acc, err := h.listAccess(c, listID)
+	if err != nil {
 		return err
 	}
 	id, err := c.ParamsInt("id")
@@ -138,13 +153,17 @@ func (h *Handlers) UpdateExpenseInList(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "no fields to update")
 	}
 
-	q := h.expenseQueryForList(c, listID).Preload("Category", preloadExpenseCategory)
+	q := h.expenseQueryForList(listID).Preload("Category", preloadExpenseCategory)
 	var exp models.Expense
 	if err := q.Where("id = ?", uint(id)).First(&exp).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fiber.NewError(fiber.StatusNotFound, "not found")
 		}
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	uid, _ := clerkUserID(c)
+	if !h.canModifyExpense(acc, &exp, uid) {
+		return fiber.NewError(fiber.StatusForbidden, "cannot edit this expense")
 	}
 
 	updates := map[string]interface{}{}
@@ -189,10 +208,10 @@ func (h *Handlers) UpdateExpenseInList(c *fiber.Ctx) error {
 	if err := h.DB.Model(&exp).Where("id = ?", uint(id)).Updates(updates).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	if err := h.expenseQueryForList(c, listID).Preload("Category", preloadExpenseCategory).First(&exp, uint(id)).Error; err != nil {
+	if err := h.expenseQueryForList(listID).Preload("Category", preloadExpenseCategory).First(&exp, uint(id)).Error; err != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
 	}
-	return c.JSON(toExpenseResponse(exp, h.listCurrency(listID)))
+	return c.JSON(toExpenseResponse(exp, h.listCurrency(listID), viewerUID(c)))
 }
 
 // DeleteExpenseInList DELETE /api/lists/:listId/expenses/:id
@@ -201,19 +220,28 @@ func (h *Handlers) DeleteExpenseInList(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.ownedList(c, listID); err != nil {
+	acc, err := h.listAccess(c, listID)
+	if err != nil {
 		return err
 	}
 	id, err := c.ParamsInt("id")
 	if err != nil || id <= 0 {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid id")
 	}
-	res := h.expenseQueryForList(c, listID).Where("id = ?", uint(id)).Delete(&models.Expense{})
+	var exp models.Expense
+	if err := h.expenseQueryForList(listID).Where("id = ?", uint(id)).First(&exp).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fiber.NewError(fiber.StatusNotFound, "not found")
+		}
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
+	uid, _ := clerkUserID(c)
+	if !h.canModifyExpense(acc, &exp, uid) {
+		return fiber.NewError(fiber.StatusForbidden, "cannot delete this expense")
+	}
+	res := h.expenseQueryForList(listID).Where("id = ?", uint(id)).Delete(&models.Expense{})
 	if res.Error != nil {
 		return fiber.NewError(fiber.StatusInternalServerError, res.Error.Error())
-	}
-	if res.RowsAffected == 0 {
-		return fiber.NewError(fiber.StatusNotFound, "not found")
 	}
 	return c.SendStatus(fiber.StatusNoContent)
 }

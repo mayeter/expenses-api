@@ -28,6 +28,7 @@ func Migrate(gdb *gorm.DB) error {
 		&models.CategoryBlueprint{},
 		&models.ListCategory{},
 		&models.ExpenseList{},
+		&models.ListShare{},
 		&models.Expense{},
 	); err != nil {
 		return err

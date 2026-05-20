@@ -35,6 +35,10 @@ func Register(app *fiber.App, gdb *gorm.DB, allowedOrigins, internalSecret strin
 	app.Get("/health", h.Health)
 	api := app.Group("/api")
 	api.Use(middleware.InternalAuth(internalSecret))
+	api.Get("/lists/:listId/shares", h.ListListShares)
+	api.Post("/lists/:listId/shares", h.CreateListShare)
+	api.Patch("/lists/:listId/shares/:shareId", h.UpdateListShare)
+	api.Delete("/lists/:listId/shares/:shareId", h.DeleteListShare)
 	api.Get("/lists/:listId/categories", h.ListListCategories)
 	api.Post("/lists/:listId/categories", h.CreateListCategory)
 	api.Patch("/lists/:listId/categories/:categoryId", h.UpdateListCategory)
@@ -55,7 +59,7 @@ func (h *Handlers) Health(c *fiber.Ctx) error {
 }
 
 type expenseResponse struct {
-	ID         uint           `json:"id"`
+	ID              uint           `json:"id"`
 	UserID     *uint          `json:"userId,omitempty"`
 	CategoryID uint           `json:"categoryId"`
 	Category   categoryBrief  `json:"category,omitempty"`
@@ -63,7 +67,9 @@ type expenseResponse struct {
 	Currency   string         `json:"currency"`
 	Note       string         `json:"note"`
 	OccurredAt time.Time      `json:"occurredAt"`
-	CreatedAt  time.Time      `json:"createdAt"`
+	CreatedAt       time.Time      `json:"createdAt"`
+	CreatedByUserID string         `json:"createdByUserId,omitempty"`
+	AddedByMe       bool           `json:"addedByMe"`
 }
 
 type categoryBrief struct {
@@ -73,7 +79,7 @@ type categoryBrief struct {
 	Deleted bool   `json:"deleted,omitempty"`
 }
 
-func toExpenseResponse(e models.Expense, listCurrency string) expenseResponse {
+func toExpenseResponse(e models.Expense, listCurrency string, viewerUID string) expenseResponse {
 	cur := listCurrency
 	if cur == "" {
 		cur = "TRY"
@@ -87,6 +93,13 @@ func toExpenseResponse(e models.Expense, listCurrency string) expenseResponse {
 		Note:       e.Note,
 		OccurredAt: e.OccurredAt,
 		CreatedAt:  e.CreatedAt,
+		AddedByMe:  false,
+	}
+	if e.ClerkUserID != nil {
+		out.CreatedByUserID = *e.ClerkUserID
+		if viewerUID != "" {
+			out.AddedByMe = *e.ClerkUserID == viewerUID
+		}
 	}
 	if e.Category.ID != 0 {
 		brief := categoryBrief{ID: e.Category.ID, Name: e.Category.Name, Slug: e.Category.Slug}
