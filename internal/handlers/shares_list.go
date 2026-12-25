@@ -78,6 +78,12 @@ func (h *Handlers) CreateListShare(c *fiber.Ctx) error {
 	if acc.List.ClerkUserID != nil && sharee == *acc.List.ClerkUserID {
 		return fiber.NewError(fiber.StatusBadRequest, "cannot share with list owner")
 	}
+	// A revoked share is only soft-deleted and would still hit the unique index; clear it first.
+	if err := h.DB.Unscoped().
+		Where("list_id = ? AND sharee_clerk_user_id = ? AND deleted_at IS NOT NULL", listID, sharee).
+		Delete(&models.ListShare{}).Error; err != nil {
+		return fiber.NewError(fiber.StatusInternalServerError, err.Error())
+	}
 	row := models.ListShare{
 		ListID:            listID,
 		ShareeClerkUserID: sharee,

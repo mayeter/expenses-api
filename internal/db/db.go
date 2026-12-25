@@ -221,7 +221,8 @@ func UniqueListCategorySlug(gdb *gorm.DB, listID uint, base string) (string, err
 	slug := base
 	for i := 0; i < 100; i++ {
 		var n int64
-		q := gdb.Model(&models.ListCategory{}).Where("list_id = ? AND slug = ?", listID, slug)
+		// Unscoped: soft-deleted categories still occupy their slug in the unique index.
+		q := gdb.Unscoped().Model(&models.ListCategory{}).Where("list_id = ? AND slug = ?", listID, slug)
 		if err := q.Count(&n).Error; err != nil {
 			return "", err
 		}
